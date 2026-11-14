@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import java.util.stream.Stream;
+
 @Service
 @RequiredArgsConstructor
 public class AvailabilityService {
@@ -33,6 +35,7 @@ public class AvailabilityService {
     private final ResourceRepository resourceRepository;
     private final AvailabilityRuleRepository ruleRepository;
     private final SlotRepository slotRepository;
+    private final SlotCacheService slotCache;
 
     // the resource must belong to the caller's tenant, otherwise it looks like it doesn't exist (404)
     private Resource ownedResource(Long resourceId, Long tenantId) {
@@ -110,17 +113,34 @@ public class AvailabilityService {
                 }
             }
         }
+                slotRepository.saveAll(toSave);
 
-        slotRepository.saveAll(toSave);
+        // new slots appeared on these days: drop any cached lists for them after commit
+        slotCache.evictAfterCommit(
+                from.datesUntil(to.plusDays(1))
+                        .map(d -> SlotCacheService.key(tenantId, resourceId, d))
+                        .toList());
+
         return toSave.size();
     }
 
-    @Transactional(readOnly = true)
+        @Transactional(readOnly = true)
     public List<SlotResponse> listSlots(Long resourceId, Long tenantId, LocalDate date) {
-        ownedResource(resourceId, tenantId);
-        return slotRepository.findInRange(resourceId, date.atStartOfDay(), date.plusDays(1).atStartOfDay())
+        String key = SlotCacheService.key(tenantId, resourceId, date);
+
+        var cached = slotCache.get(key);
+        if (cached.isPresent()) {
+            return cached.get();                       // HIT: no database work at all
+        }
+
+        ownedResource(resourceId, tenantId);           // MISS: check tenant ownership, then query
+        List<SlotResponse> slots = slotRepository
+                .findInRange(resourceId, date.atStartOfDay(), date.plusDays(1).atStartOfDay())
                 .stream()
                 .map(SlotResponse::from)
                 .toList();
+
+        slotCache.put(key, slots);
+        return slots;
     }
 }

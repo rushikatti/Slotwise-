@@ -44,6 +44,7 @@ public class BookingController {
     public ResponseEntity<ApiResponse<BookingResponse>> cancel(
             @PathVariable Long id,
             @AuthenticationPrincipal AuthenticatedUser user) {
-        return ResponseEntity.ok(ApiResponse.success(bookingService.cancel(id, user.userId())));
+                return ResponseEntity.ok(ApiResponse.success(
+                bookingService.cancel(id, user.userId(), user.tenantId())));
     }
 }

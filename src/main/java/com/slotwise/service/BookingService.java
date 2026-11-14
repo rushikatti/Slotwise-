@@ -20,6 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 
+import java.util.List;
+
+
 @Service
 @RequiredArgsConstructor
 public class BookingService {
@@ -27,8 +30,10 @@ public class BookingService {
     private final BookingRepository bookingRepository;
     private final SlotRepository slotRepository;
     private final UserRepository userRepository;
+       
+    private final SlotCacheService slotCache;
 
-    @Transactional
+        @Transactional
     public BookingResponse create(Long userId, Long tenantId, Long slotId) {
         // slot must belong to the caller's tenant, otherwise it looks like it doesn't exist
         Slot slot = slotRepository.findByIdAndResourceTenantId(slotId, tenantId)
@@ -48,7 +53,13 @@ public class BookingService {
         booking.setSlot(slot);
         booking.setUser(userRepository.getReferenceById(userId));
         booking.setStatus(BookingStatus.CONFIRMED);
-        return BookingResponse.from(bookingRepository.save(booking));
+        Booking saved = bookingRepository.save(booking);
+
+        // the cached list for this slot's day is now wrong: drop it once the commit succeeds
+        slotCache.evictAfterCommit(List.of(SlotCacheService.key(
+                tenantId, slot.getResource().getId(), slot.getStartTime().toLocalDate())));
+
+        return BookingResponse.from(saved);
     }
 
     @Transactional(readOnly = true)
@@ -60,8 +71,8 @@ public class BookingService {
                 bookingRepository.findByUserId(userId, pageable).map(BookingResponse::from));
     }
 
-    @Transactional
-    public BookingResponse cancel(Long bookingId, Long userId) {
+        @Transactional
+    public BookingResponse cancel(Long bookingId, Long userId, Long tenantId) {
         Booking booking = bookingRepository.findByIdAndUserId(bookingId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
 
@@ -74,6 +85,9 @@ public class BookingService {
         Slot slot = booking.getSlot();
         slot.setStatus(SlotStatus.AVAILABLE);   // frees the slot again
         slotRepository.saveAndFlush(slot);
+
+        slotCache.evictAfterCommit(List.of(SlotCacheService.key(
+                tenantId, slot.getResource().getId(), slot.getStartTime().toLocalDate())));
 
         return BookingResponse.from(booking);
     }
