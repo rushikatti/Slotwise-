@@ -37,3 +37,5 @@ test-helpers.ps1
 
 Add-Content .gitignore "test.log"test.log
 test.log
+output.log
+compile.log
