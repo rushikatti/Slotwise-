@@ -22,6 +22,9 @@ import java.time.LocalDateTime;
 
 import java.util.List;
 
+import com.slotwise.messaging.BookingEventPublisher;
+import com.slotwise.messaging.BookingConfirmedEvent;
+
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +35,7 @@ public class BookingService {
     private final UserRepository userRepository;
        
     private final SlotCacheService slotCache;
+    private final BookingEventPublisher bookingEvents;
 
         @Transactional
     public BookingResponse create(Long userId, Long tenantId, Long slotId) {
@@ -58,6 +62,10 @@ public class BookingService {
         // the cached list for this slot's day is now wrong: drop it once the commit succeeds
         slotCache.evictAfterCommit(List.of(SlotCacheService.key(
                 tenantId, slot.getResource().getId(), slot.getStartTime().toLocalDate())));
+
+                bookingEvents.publishAfterCommit(new BookingConfirmedEvent(
+                saved.getId(), userId, tenantId,
+                slot.getResource().getName(), slot.getStartTime()));
 
         return BookingResponse.from(saved);
     }
