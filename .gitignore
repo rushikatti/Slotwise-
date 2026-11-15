@@ -39,3 +39,7 @@ Add-Content .gitignore "test.log"test.log
 test.log
 output.log
 compile.log
+
+
+.env
+*.log
