@@ -2,7 +2,7 @@
 
 A multi-tenant booking and reservation backend. Businesses (clinics, gyms, coworking spaces) manage bookable resources and time slots; customers book them. The interesting parts are correctness under concurrency, cache invalidation, and asynchronous notifications, not CRUD.
 
-**Live demo:** _coming soon_
+**Live demo:** https://slotwise-hoxk.onrender.com (API only, no UI). It runs on free hosting, so the first request after a period of inactivity can take a minute or two while the service wakes up. Try it with the demo accounts below, for example `customer1@test.com` / `Pass12345`.
 
 ## Highlights
 
@@ -134,6 +134,9 @@ Base path `/api/v1`. All responses use one envelope: `{ "data": ..., "error": nu
 |---|---|---|---|
 | POST | `/auth/register` | public | Create a customer account in a tenant |
 | POST | `/auth/login` | public | Returns `accessToken` (JWT, 15 minutes) |
+| POST | `/resources` | BUSINESS_OWNER | Create a resource (doctor, trainer, room) in your tenant |
+| GET | `/resources/{id}` | OWNER, CUSTOMER | Get one resource (404 if it belongs to another tenant) |
+| GET | `/resources?page&size` | OWNER, CUSTOMER | List your tenant's resources, paginated (default 20) |
 | POST | `/resources/{id}/availability-rules` | BUSINESS_OWNER | Define days, time window and slot length |
 | GET | `/resources/{id}/availability-rules` | BUSINESS_OWNER | List rules |
 | POST | `/resources/{id}/slots/generate?from&to` | BUSINESS_OWNER | Generate slots from the rules (idempotent, max 31 days) |
@@ -180,6 +183,21 @@ A **token bucket per user** stored in Redis: capacity 5, refilling 5 tokens per 
 ### Multi-tenancy
 
 Row-level tenant scoping in the application layer: the tenant id comes from the verified JWT, and repository lookups filter by it (for example `findByIdAndResourceTenantId`). Cross-tenant access returns 404, not 403, so ids cannot be probed. A stronger option for the future is PostgreSQL row-level security as defence in depth.
+
+## Deployment
+
+The live demo runs on free tiers:
+
+| Component | Where |
+|---|---|
+| API and queue consumer | Render web service built from the `Dockerfile` (one service started with the `worker` profile, so it both serves requests and consumes the queue) |
+| Database | Render Postgres (free) |
+| Cache and rate limiting | Render Key Value (free, in-memory) |
+| Message broker | CloudAMQP (free "Little Lemur" plan) |
+
+Configuration is entirely through environment variables (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SPRING_DATA_REDIS_URL`, `SPRING_RABBITMQ_ADDRESSES`, `SPRING_PROFILES_ACTIVE`, `JWT_SECRET`); no secrets are committed. Flyway creates the schema on first start, and `seed/seed.sql` loads the demo data.
+
+Free-tier caveats: the web service sleeps when idle and takes a while to wake; the free Postgres database expires after 30 days and would need to be re-created and re-seeded; the free Redis loses its data on restart, which only means a cold cache and fresh rate-limit buckets. In a production setup the API and the worker would be separate services (as in `docker-compose.yml`).
 
 ## Not built yet
 
