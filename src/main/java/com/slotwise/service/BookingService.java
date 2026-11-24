@@ -6,12 +6,17 @@ import com.slotwise.entity.Booking;
 import com.slotwise.entity.BookingStatus;
 import com.slotwise.entity.Slot;
 import com.slotwise.entity.SlotStatus;
+import com.slotwise.entity.WaitlistEntry;
+import com.slotwise.entity.WaitlistStatus;
 import com.slotwise.exception.BadRequestException;
 import com.slotwise.exception.ConflictException;
 import com.slotwise.exception.ResourceNotFoundException;
+import com.slotwise.messaging.BookingConfirmedEvent;
+import com.slotwise.messaging.BookingEventPublisher;
 import com.slotwise.repository.BookingRepository;
 import com.slotwise.repository.SlotRepository;
 import com.slotwise.repository.UserRepository;
+import com.slotwise.repository.WaitlistRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -19,12 +24,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-
 import java.util.List;
-
-import com.slotwise.messaging.BookingEventPublisher;
-import com.slotwise.messaging.BookingConfirmedEvent;
-
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -33,11 +34,11 @@ public class BookingService {
     private final BookingRepository bookingRepository;
     private final SlotRepository slotRepository;
     private final UserRepository userRepository;
-       
+    private final WaitlistRepository waitlistRepository;
     private final SlotCacheService slotCache;
     private final BookingEventPublisher bookingEvents;
 
-        @Transactional
+    @Transactional
     public BookingResponse create(Long userId, Long tenantId, Long slotId) {
         // slot must belong to the caller's tenant, otherwise it looks like it doesn't exist
         Slot slot = slotRepository.findByIdAndResourceTenantId(slotId, tenantId)
@@ -63,7 +64,7 @@ public class BookingService {
         slotCache.evictAfterCommit(List.of(SlotCacheService.key(
                 tenantId, slot.getResource().getId(), slot.getStartTime().toLocalDate())));
 
-                bookingEvents.publishAfterCommit(new BookingConfirmedEvent(
+        bookingEvents.publishAfterCommit(new BookingConfirmedEvent(
                 saved.getId(), userId, tenantId,
                 slot.getResource().getName(), slot.getStartTime()));
 
@@ -79,7 +80,7 @@ public class BookingService {
                 bookingRepository.findByUserId(userId, pageable).map(BookingResponse::from));
     }
 
-        @Transactional
+    @Transactional
     public BookingResponse cancel(Long bookingId, Long userId, Long tenantId) {
         Booking booking = bookingRepository.findByIdAndUserId(bookingId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
@@ -88,11 +89,35 @@ public class BookingService {
             throw new ConflictException("Booking is already cancelled");
         }
 
-        booking.setStatus(BookingStatus.CANCELLED);
+        // lock the slot row: a waitlist join/leave cannot slip in between
+        // "is anyone waiting?" and "free the slot"
+        Slot slot = slotRepository.findByIdForUpdate(booking.getSlot().getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Slot not found"));
 
-        Slot slot = booking.getSlot();
-        slot.setStatus(SlotStatus.AVAILABLE);   // frees the slot again
-        slotRepository.saveAndFlush(slot);
+        booking.setStatus(BookingStatus.CANCELLED);
+        bookingRepository.saveAndFlush(booking);   // leaves CONFIRMED before any new booking is inserted
+
+        Optional<WaitlistEntry> next = waitlistRepository
+                .findFirstBySlotIdAndStatusOrderByIdAsc(slot.getId(), WaitlistStatus.WAITING);
+
+        if (next.isPresent()) {
+            // hand the slot straight to the person who has waited longest; it stays BOOKED
+            WaitlistEntry entry = next.get();
+            entry.setStatus(WaitlistStatus.PROMOTED);
+
+            Booking promoted = new Booking();
+            promoted.setSlot(slot);
+            promoted.setUser(entry.getUser());
+            promoted.setStatus(BookingStatus.CONFIRMED);
+            promoted = bookingRepository.save(promoted);
+
+            bookingEvents.publishAfterCommit(new BookingConfirmedEvent(
+                    promoted.getId(), entry.getUser().getId(), tenantId,
+                    slot.getResource().getName(), slot.getStartTime()));
+        } else {
+            slot.setStatus(SlotStatus.AVAILABLE);   // nobody waiting: frees the slot again
+            slotRepository.saveAndFlush(slot);
+        }
 
         slotCache.evictAfterCommit(List.of(SlotCacheService.key(
                 tenantId, slot.getResource().getId(), slot.getStartTime().toLocalDate())));

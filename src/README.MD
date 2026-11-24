@@ -7,6 +7,7 @@ A multi-tenant booking and reservation backend. Businesses (clinics, gyms, cowor
 ## Highlights
 
 - **No double bookings**, even under 20 simultaneous requests for the same slot (optimistic locking plus a database-level unique index, verified by a concurrency test).
+- **Waitlist:** a cancelled booking is handed to the next person in line inside the same transaction.
 - **Multi-tenant isolation:** every query is scoped to the caller's tenant; another tenant's data looks like it does not exist (404).
 - **Redis cache-aside** for slot availability with **after-commit invalidation**.
 - **Async notifications:** bookings publish an event to RabbitMQ after the transaction commits; a separate worker process consumes it.
@@ -143,7 +144,10 @@ Base path `/api/v1`. All responses use one envelope: `{ "data": ..., "error": nu
 | GET | `/resources/{id}/slots?date=YYYY-MM-DD` | OWNER, CUSTOMER | Slots for one day (cached) |
 | POST | `/bookings` | CUSTOMER | Book a slot (rate limited) |
 | GET | `/bookings?page&size` | CUSTOMER | My bookings, paginated (default 20, max 100) |
-| POST | `/bookings/{id}/cancel` | CUSTOMER | Cancel; frees the slot |
+| POST | `/bookings/{id}/cancel` | CUSTOMER | Cancel; hands the slot to the first person on the waitlist, or frees it |
+| POST | `/waitlist` `{slotId}` | CUSTOMER | Join the waitlist for a fully booked slot (rate limited); returns your queue position |
+| GET | `/waitlist?page&size` | CUSTOMER | My waitlist entries and positions, paginated |
+| DELETE | `/waitlist/{id}` | CUSTOMER | Leave the waitlist |
 
 Status codes: `201` created, `400` validation, `401`/`403` auth, `404` not found (also used to hide other tenants' data), `409` conflict (slot taken, already cancelled), `429` rate limited.
 
@@ -180,6 +184,14 @@ Known limitation: if the process crashes between the database commit and the pub
 
 A **token bucket per user** stored in Redis: capacity 5, refilling 5 tokens per minute (configurable with `ratelimit.booking.capacity` and `ratelimit.booking.refill-per-minute`). The take-a-token step runs as a Lua script inside Redis, so it is atomic across multiple API instances. Every attempt counts, including failed ones, which also discourages slot-guessing. When the bucket is empty the API answers `429` with a `Retry-After` header. The limiter **fails open**: if Redis is unreachable it allows the request, because a broken limiter should not take booking down.
 
+### Waitlist
+
+When a slot is `BOOKED`, customers can queue for it (`POST /waitlist`). When the holder cancels, the slot goes **straight to the customer who has waited longest**: their booking is created inside the cancellation transaction, the slot never becomes `AVAILABLE`, and a confirmation event is published after commit. Handing the slot over inside one transaction means nobody can "snipe" a freed slot between the cancellation and the promotion.
+
+The subtle part is a race between a cancellation and a customer joining the queue at the same moment: the cancel could check "nobody is waiting", the join could commit, and the cancel could then free the slot, stranding the new waiter. To prevent it, cancel, join and leave all take a **row lock on the slot** (`SELECT ... FOR UPDATE`), so they run one at a time per slot and each sees the other's committed result. A partial unique index (`UNIQUE (slot_id, user_id) WHERE status = 'WAITING'`) stops duplicate entries, and the old booking is flushed as `CANCELLED` before the new one is inserted so the one-active-booking-per-slot index is never violated.
+
+Tradeoffs: promotion is automatic and immediate (simple and fair, but the promoted customer cannot decline; they can cancel the booking, which promotes the next person). An offer-and-confirm flow with an expiry timer would be friendlier but needs scheduled jobs.
+
 ### Multi-tenancy
 
 Row-level tenant scoping in the application layer: the tenant id comes from the verified JWT, and repository lookups filter by it (for example `findByIdAndResourceTenantId`). Cross-tenant access returns 404, not 403, so ids cannot be probed. A stronger option for the future is PostgreSQL row-level security as defence in depth.
@@ -201,7 +213,7 @@ Free-tier caveats: the web service sleeps when idle and takes a while to wake; t
 
 ## Not built yet
 
-- Waitlist for fully booked resources
+- Offer-and-confirm waitlist promotion with an expiry (promotion is currently automatic)
 - Transactional outbox, retries and dead-letter queue for notifications
 - Refresh tokens (access tokens last 15 minutes)
 - SuperAdmin endpoints for tenant management (tenants are created by the seed script)
