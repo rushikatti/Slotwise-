@@ -129,12 +129,17 @@ The tests are integration tests against a real PostgreSQL (`localhost:5432`, dat
 
 ## API overview
 
+Interactive docs (Swagger UI): https://slotwise-hoxk.onrender.com/swagger-ui/index.html, or `http://localhost:8080/swagger-ui/index.html` when running locally. Log in with `POST /auth/login`, click **Authorize**, and paste the `accessToken`.
+
 Base path `/api/v1`. All responses use one envelope: `{ "data": ..., "error": null, "success": true, "timestamp": "..." }`.
 
 | Method | Path | Role | Description |
 |---|---|---|---|
 | POST | `/auth/register` | public | Create a customer account in a tenant |
 | POST | `/auth/login` | public | Returns `accessToken` (JWT, 15 minutes) |
+| POST | `/tenants` | SUPER_ADMIN | Create a tenant |
+| GET | `/tenants` | SUPER_ADMIN | List all tenants |
+| GET | `/tenants/{id}` | SUPER_ADMIN, or any user for their own tenant | Get one tenant |
 | POST | `/resources` | BUSINESS_OWNER | Create a resource (doctor, trainer, room) in your tenant |
 | GET | `/resources/{id}` | OWNER, CUSTOMER | Get one resource (404 if it belongs to another tenant) |
 | GET | `/resources?page&size` | OWNER, CUSTOMER | List your tenant's resources, paginated (default 20) |
@@ -216,7 +221,7 @@ Free-tier caveats: the web service sleeps when idle and takes a while to wake; t
 - Offer-and-confirm waitlist promotion with an expiry (promotion is currently automatic)
 - Transactional outbox, retries and dead-letter queue for notifications
 - Refresh tokens (access tokens last 15 minutes)
-- SuperAdmin endpoints for tenant management (tenants are created by the seed script)
+- Tenant update and delete endpoints (tenants can be created and read, not edited)
 
 ## Project layout
 
