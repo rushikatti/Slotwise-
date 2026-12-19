@@ -1,3 +1,5 @@
+[![CI](https://github.com/rushikatti/Slotwise-/actions/workflows/ci.yml/badge.svg)](https://github.com/rushikatti/Slotwise-/actions/workflows/ci.yml)
+
 # SlotWise
 
 A multi-tenant booking and reservation backend. Businesses (clinics, gyms, coworking spaces) manage bookable resources and time slots; customers book them. The interesting parts are correctness under concurrency, cache invalidation, and asynchronous notifications, not CRUD.
