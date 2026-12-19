@@ -43,3 +43,6 @@ compile.log
 
 .env
 *.log
+*.log
+booking-files.txt
+testcontainers-files.txt
